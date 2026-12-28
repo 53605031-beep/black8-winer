@@ -10,6 +10,7 @@ const cloud = require("wx-server-sdk");
 cloud.init({ env: cloud.DYNAMIC_CURRENT_ENV });
 
 const db = cloud.database();
+const { venueBelongsToApplicant, isPendingApplication } = require("./venueBinding");
 
 // 与 app.js → globalData.adminOpenids 同步
 const ADMIN_OPENIDS = ["oT1J31-mApAYh__uGecWXOU4KvaA"];
@@ -40,11 +41,16 @@ async function approveApplication(appId) {
     const appRes = await db.collection("merchant_applications").doc(appId).get();
     const app = appRes.data;
     if (!app) return { ok: false, errMsg: "申请不存在" };
+    if (!isPendingApplication(app)) return { ok: false, errMsg: "该申请已处理，不能重复审批" };
     if (!app.venueId) return { ok: false, errMsg: "申请缺少关联球房ID" };
 
     const venueBefore = await db.collection("venues").doc(app.venueId).get();
     if (!venueBefore.data) {
       return { ok: false, errMsg: "关联球房不存在，venueId=" + app.venueId };
+    }
+    // 申请单上的 venueId 来自客户端，必须确认这家店就是申请人自己提交的。
+    if (!venueBelongsToApplicant(venueBefore.data, app)) {
+      return { ok: false, errMsg: "申请关联的球房不属于该申请人" };
     }
 
     await db.collection("venues").doc(app.venueId).update({
@@ -89,8 +95,14 @@ async function rejectApplication(appId, reason) {
     const appRes = await db.collection("merchant_applications").doc(appId).get();
     const app = appRes.data;
     if (!app) return { ok: false, errMsg: "申请不存在" };
+    if (!isPendingApplication(app)) return { ok: false, errMsg: "该申请已处理，不能重复审批" };
 
     if (app.venueId) {
+      const venueBefore = await db.collection("venues").doc(app.venueId).get();
+      // 拒绝时也要核对归属，否则伪造的 venueId 会把别人正在营业的球房下架。
+      if (!venueBefore.data || !venueBelongsToApplicant(venueBefore.data, app)) {
+        return { ok: false, errMsg: "申请关联的球房不属于该申请人" };
+      }
       await db.collection("venues").doc(app.venueId).update({
         data: { status: "rejected" }
       });
